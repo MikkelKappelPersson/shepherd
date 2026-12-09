@@ -32,6 +32,10 @@ import {
   shutdownTaskWatchers,
   shutdownStaleWaitMonitor,
 } from './src/runtimes/herdr/lifecycle.ts';
+import {
+  shutdownHcStaleWaitMonitor,
+  shutdownHcTaskWatchers,
+} from './src/runtimes/hc/runtime.ts';
 import { resolveOrCreateParentArtifactSession } from './src/core/artifact-sessions.ts';
 import { migrationNoticeOnce } from './src/core/migration.ts';
 import {
@@ -448,6 +452,8 @@ export default function (pi: ExtensionAPI) {
     shutdownPromptWatchers();
     shutdownTaskWatchers();
     shutdownStaleWaitMonitor();
+    shutdownHcTaskWatchers();
+    shutdownHcStaleWaitMonitor();
     // Drop the binding on teardown so a reload/new-session cycle without a
     // fresh identity never attributes fresh panes to a stale session.
     bindSessionOwner(undefined);

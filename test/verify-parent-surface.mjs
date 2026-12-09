@@ -99,8 +99,8 @@ assert.equal(worker.tools.length, 0, 'worker does not register parent Shepherd t
 assert.equal(worker.commands.length, 0, 'worker does not register parent Shepherd commands');
 assert.deepEqual(
   parentMessageDeliveryOptions({ kind: 'message' }),
-  { deliverAs: 'followUp', triggerTurn: false },
-  'ordinary child messages remain passive'
+  { deliverAs: 'steer', triggerTurn: true },
+  'every child message wakes the parent so info is processed'
 );
 assert.deepEqual(
   parentMessageDeliveryOptions({ kind: 'message', expectsReply: true }),

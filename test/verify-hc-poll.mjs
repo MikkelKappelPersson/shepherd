@@ -208,9 +208,14 @@ stopHcInboxPoller();
     undefined,
     'settled task leaves the status view (agent still known)'
   );
-  assert.equal(isHcInboxPollerRunning(), false, 'settlement restores quiescence');
+  // Messages are independent of tasks: the agent is still live, so the
+  // poller stays up to surface a later sheep message (no-parent sheep may
+  // never have a task). Quiescence returns only once the agent is gone.
+  assert.equal(isHcInboxPollerRunning(), true, 'live agent keeps the poller up after settle');
   hcRemoveTestTask(taskId);
   hcRemoveTestAgent(agentId);
+  pollHcInboxOnce();
+  assert.equal(isHcInboxPollerRunning(), false, 'settlement restores quiescence once the agent is gone');
   cleanupSession(SESS_C);
   console.log('PASS tick settles a queued done for a known task through the observer');
 }

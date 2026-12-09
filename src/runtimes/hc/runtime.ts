@@ -417,6 +417,41 @@ function writeTaskDoneDiagnostic(active: ParentBroker, kind: string, envelope: S
   }
 }
 
+export type HcParentMessageKind = 'message' | 'reply' | 'runtime' | 'task_done_dropped';
+export type HcParentMessageNotifier = (notification: {
+  kind: HcParentMessageKind;
+  envelope: ShepherdMessageEnvelope;
+  reason?: string;
+}) => void;
+
+let hcParentMessageNotifier: HcParentMessageNotifier | undefined;
+
+/** Bridge child-originated hc messages and runtime events into the parent session. */
+export function configureHcParentMessageNotifications(
+  notifier: HcParentMessageNotifier | undefined
+): void {
+  hcParentMessageNotifier = notifier;
+}
+
+function notifyHcParentMessage(
+  kind: HcParentMessageKind,
+  envelope: ShepherdMessageEnvelope,
+  reason?: string
+): void {
+  try {
+    hcParentMessageNotifier?.({ kind, envelope, reason });
+  } catch {
+    // Delivery diagnostics must never break broker polling.
+  }
+}
+
+/** Warn the parent session about a completion the registry could not apply. */
+function dropUnappliedHcTaskDone(envelope: ShepherdMessageEnvelope, reason: string): void {
+  const active = broker && !broker.closed ? broker : undefined;
+  if (active) writeTaskDoneDiagnostic(active, 'dropped', envelope, reason);
+  notifyHcParentMessage('task_done_dropped', envelope, reason);
+}
+
 /**
  * Apply one explicit child completion to the task registry. The envelope
  * sender is broker-authenticated; a task id that does not resolve to the
@@ -448,6 +483,7 @@ function applyTaskDoneEnvelope(active: ParentBroker, envelope: ShepherdMessageEn
   if (!effective) effective = senderActiveTask;
   if (!effective || senderAgentId === undefined) {
     writeTaskDoneDiagnostic(active, 'dropped', envelope, 'no active task matches the sender');
+    notifyHcParentMessage('task_done_dropped', envelope, 'no active task matches the sender');
     return undefined;
   }
   if (envelope.status === 'completed' && effective.pendingRequestIds.size > 0) return undefined;
@@ -465,6 +501,7 @@ function applyTaskDoneEnvelope(active: ParentBroker, envelope: ShepherdMessageEn
     });
   } catch {
     writeTaskDoneDiagnostic(active, 'dropped', envelope, `settlement of "${effective.taskId}" was rejected`);
+    notifyHcParentMessage('task_done_dropped', envelope, `settlement of "${effective.taskId}" was rejected`);
     return undefined;
   }
 }
@@ -527,9 +564,11 @@ function applyMessageEnvelope(active: ParentBroker, envelope: ShepherdMessageEnv
           }
         }
       }
+      notifyHcParentMessage('reply', envelope);
       return;
     }
     default:
+      notifyHcParentMessage('message', envelope);
       return;
   }
 }
@@ -630,6 +669,15 @@ export function pollHcInboxOnce(): void {
   }
   for (const record of tasks.values()) {
     if (!record.result) return;
+  }
+  // Messages are independent of tasks: a sheep with no open task can still
+  // message the parent (e.g. a no-parent sheep that was spawned but never
+  // delegated). Keep polling while live (non-closed) agents remain so those
+  // messages surface within one tick instead of waiting for the next tool
+  // call that drains. This mirrors the pane backend monitor, which runs
+  // while the broker exists regardless of task state.
+  for (const agent of agents.values()) {
+    if (agent.state !== 'closed') return;
   }
   stopHcInboxPoller();
 }
@@ -1533,6 +1581,11 @@ export function createHcRuntime(context: HcRuntimeContext = {}): ShepherdRuntime
         childCapability,
         baselineCompletionSignalId: baseline,
       });
+      // A spawned sheep can message the parent before any task exists
+      // (e.g. a no-parent sheep poking the Shepherd). Start the background
+      // inbox poll now so those messages surface within one tick, exactly
+      // like the pane backend monitor that runs while the broker exists.
+      registerHcPollSession(sessionId);
       return id;
     },
 

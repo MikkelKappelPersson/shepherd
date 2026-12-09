@@ -52,6 +52,7 @@ import { unseenCompletionLedger } from '../core/unseen-completions.ts';
 import { lifecycleRegistry, LifecycleError } from '../runtimes/herdr/orchestration.ts';
 import { createHerdrRuntime } from '../runtimes/herdr/runtime.ts';
 import {
+  configureHcParentMessageNotifications,
   configureHcStaleWaitNotifications,
   configureHcTaskWatcherNotifications,
   createHcRuntime,
@@ -499,7 +500,10 @@ export function formatParentMessageNotification(
   if (!envelope || typeof envelope !== 'object' || !envelope.messageId) return undefined;
   const isReply = envelope.kind === 'reply' || customType === 'shepherd.message.reply';
   const isWarning = customType === 'shepherd.message.warning';
-  const sender = displayAgentName(String(envelope.senderId ?? envelope.from ?? 'unknown'));
+  // Hc sheep ids live in the hc registry; pane sheep in the lifecycle
+  // registry. Try both so no-parent sheep render as `agent: label`, not a
+  // raw opaque id.
+  const sender = displayHcOrHerdrAgentName(String(envelope.senderId ?? envelope.from ?? 'unknown'));
   const lines = [`Shepherd ${isWarning ? 'warning' : isReply ? 'reply' : 'message'} from ${sender}`];
   const metadata: string[] = [];
   for (const [label, value] of [
@@ -883,21 +887,98 @@ function configureHcStaleWaitBridge(pi: ExtensionAPI): void {
 /** Narrow extension-owned bridge from core watcher completions to pi.
  * Also wires child-originated messages (Phase 6) into the parent session.
  */
-export function parentMessageDeliveryOptions(message: { kind: string; expectsReply?: boolean }): {
+export function parentMessageDeliveryOptions(_message: { kind: string; expectsReply?: boolean }): {
   deliverAs: 'followUp' | 'steer';
   triggerTurn: boolean;
 } {
-  // Ordinary child notifications remain passive, but a request or reply is a
-  // decision point: the parent must get a turn to answer or resume waiting
-  // work. Wake-ups use `steer` so pi surfaces them between tool rounds while
-  // the Shepherd is mid-turn (followUp would queue until the whole run ends,
-  // after cleanup calls such as shepherd_close); when the parent is idle,
-  // `triggerTurn` still starts a turn immediately.
-  const wake = message.kind === 'reply' || message.expectsReply === true;
+  // Every child message wakes the parent: the receiver must process the
+  // info even when no reply was requested. `steer` surfaces mid-turn
+  // between tool rounds (followUp would queue until the whole run ends,
+  // after cleanup calls such as shepherd_close); `triggerTurn` starts a
+  // turn immediately when idle.
   return {
-    deliverAs: wake ? 'steer' : 'followUp',
-    triggerTurn: wake,
+    deliverAs: 'steer',
+    triggerTurn: true,
   };
+}
+
+/** Resolve a child sender for human display on either backend.
+ * Hc ids live in the hc registry, pane ids in the lifecycle registry; try
+ * hc first (the missing bridge that dropped no-parent sheep messages),
+ * then fall back to the pane path and finally the raw id. */
+function displayHcOrHerdrAgentName(agentId: string): string {
+  try {
+    const hc = describeHcAgent(agentId);
+    return hc.label ? `${hc.agent}: ${hc.label}` : hc.agent;
+  } catch {
+    /* not an hc sheep; try the pane registry */
+  }
+  try {
+    return displayAgentName(agentId);
+  } catch {
+    return agentId;
+  }
+}
+
+/**
+ * Hc parent-message bridge (hc parity for the pane-backend Phase 6 bridge).
+ * Without this, child shepherd_message envelopes drained from the hc parent
+ * inbox were acked and dropped: the Shepherd never received them, which is
+ * exactly the reported no-parent sheep symptom. Same customTypes, same
+ * followUp/steer policy, same session-active gate as the pane bridge.
+ */
+function configureHcParentMessageBridge(pi: ExtensionAPI): void {
+  registerShepherdMessageRenderer(pi);
+  configureHcParentMessageNotifications(notification => {
+    if (!messageParentSessionActive) return;
+    const { envelope, reason } = notification;
+    if (envelope.kind === 'runtime') return; // task-state mirror only; never a user-facing message
+    const sender = displayHcOrHerdrAgentName(envelope.senderId);
+    if (notification.kind === 'task_done_dropped') {
+      const content =
+        `Shepherd warning from ${sender}\n` +
+        `Task completion was not applied: ${reason ?? 'the reported task id matched no active task.'}` +
+        (envelope.summary ? `\nCompletion: ${envelope.summary}` : '');
+      try {
+        const sendResult: any = pi.sendMessage(
+          {
+            customType: 'shepherd.message.warning',
+            content,
+            display: true,
+            details: { ...envelope, reason: reason ?? undefined },
+          },
+          { deliverAs: 'steer', triggerTurn: true }
+        );
+        if (sendResult && typeof sendResult.catch === 'function') {
+          sendResult.catch(() => undefined);
+        }
+      } catch {
+        // Delivery is best effort; the diagnostic file remains in the
+        // broker's rejected store.
+      }
+      return;
+    }
+    const title = envelope.kind === 'reply' ? 'Shepherd reply' : 'Shepherd message';
+    const content = `${title} from ${sender}\n${String(envelope.content ?? '')}`;
+    try {
+      const sendResult: any = pi.sendMessage(
+        {
+          customType:
+            envelope.kind === 'reply' ? 'shepherd.message.reply' : 'shepherd.message.incoming',
+          content,
+          display: true,
+          details: envelope,
+        },
+        parentMessageDeliveryOptions(envelope)
+      );
+      if (sendResult && typeof sendResult.catch === 'function') {
+        sendResult.catch(() => undefined);
+      }
+    } catch {
+      // Delivery is best effort; the envelope remains in the parent's
+      // processed storage and the task state is already reconciled.
+    }
+  });
 }
 
 function configurePromptWatcherBridge(pi: ExtensionAPI): void {
@@ -1722,6 +1803,7 @@ export function registerShepherdTools(pi: ExtensionAPI) {
   configureStaleWaitBridge(pi);
   configureHcTaskWatcherBridge(pi);
   configureHcStaleWaitBridge(pi);
+  configureHcParentMessageBridge(pi);
   pi.registerTool({
     name: 'shepherd',
     label: 'Shepherd (manage Herdr agents)',
