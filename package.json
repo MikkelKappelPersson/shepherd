@@ -89,6 +89,7 @@
     "hc-no-parent:test": "node --experimental-strip-types --disable-warning=ExperimentalWarning test/verify-hc-no-parent.mjs",
     "hc-poll:test": "node --experimental-strip-types --disable-warning=ExperimentalWarning test/verify-hc-poll.mjs",
     "smoke:poll": "node --experimental-strip-types --disable-warning=ExperimentalWarning .agents/skills/smoke-test/scripts/live-smoke-poll.mjs",
+    "smoke:fresh": "node .agents/skills/smoke-test/scripts/fresh-shepherd-probe.mjs",
     "show:shepherd-prompt": "node --experimental-strip-types --disable-warning=ExperimentalWarning scripts/show-shepherd-prompt.mjs",
     "show:shepherd-orchestrator": "node --experimental-strip-types --disable-warning=ExperimentalWarning scripts/show-shepherd-orchestrator.mjs",
     "extract:system-prompt": "node --experimental-strip-types --disable-warning=ExperimentalWarning scripts/extract-pi-system-prompt.mjs",

@@ -141,6 +141,32 @@ dominates on hc. Consumed envelopes land in broker-root
 both ways. C2: crossed summaries exact, both sheep closed, no junk.
 Timeouts must never fire — a timeout means a wake or relay failed.
 
+## Track D — no-reload fresh-shepherd probe (hc only)
+
+A stale pi session cannot test fresh extension code: pi loads the
+extension once per session, so a fix verified only after `/reload`
+leaves the verifying session itself suspect. This track boots the
+shepherd fresh instead of reloading the tester.
+
+Workflow: the stale caller never touches Shepherd tools. It runs
+`hc run --bg` with a `pi -p --no-session` task, and the fresh pi
+inside the new terminal is the shepherd: spawn `worker` `no_parent`,
+plain `shepherd_message` with the nonce task, sleep-poll up to 3 min
+for the `mango-<pid>` reply (steer notifications land between tool
+rounds while `pi -p` is still in its tool loop), print
+`FRESH_PROBE_OK mango-<pid>`, close the sheep. The caller only polls
+the result file for the verdict, then `hc rm`s the probe terminal.
+
+```sh
+npm run smoke:fresh   # hc only, ~4–6 min, two LLM boots
+```
+
+Pass criteria: `FRESH_PROBE_OK mango-<pid>` in the result, sheep
+closed, no `hc-parent-*` junk stores. This is the message-only
+variant (no delegate, no watch) that caught the dropped-parent-message
+bug: before the hc bridge, the reply sat acked in `processed/` and the
+fresh shepherd never saw it.
+
 ## Backend differences
 
 | | hc | herdr |
