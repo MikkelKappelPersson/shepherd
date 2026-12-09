@@ -53,6 +53,7 @@ import { mintId, mintMessageId, normalizeHandleId } from '../../core/ids.ts';
 import {
   createEnvelope,
   createParentBroker,
+  formatHcDisplayName,
   hcExec,
   launchPiInHcTerminal,
   loadCreatedTerminals,
@@ -63,6 +64,7 @@ import {
   readLastAssistantText,
   registerChild,
   removeCreatedTerminalDir,
+  renameNoParentTab,
   forgetCreatedTerminal,
   killHcTerminal,
   unregisterChild,
@@ -1484,6 +1486,20 @@ export function createHcRuntime(context: HcRuntimeContext = {}): ShepherdRuntime
             new Error(`Agent "${found.name}" did not become ready${suffix}.${output ? `\n${output}` : ''}`),
             { returnCode: ready.exitCode ?? 1, code: 'agent_not_ready' }
           );
+        }
+        if (noParent) {
+          // A no-parent terminal lands in a fresh Herdr app tab named only by
+          // number. Rename it to the spawn display (`agent: label`) so the
+          // tab reflects the description given. Best effort: a missing app
+          // or a slow adoption keeps the numbered tab instead of failing.
+          try {
+            await renameNoParentTab(
+              launched.terminalId,
+              formatHcDisplayName(found.name, label)
+            );
+          } catch {
+            /* cosmetic */
+          }
         }
       } catch (error) {
         if (launched) {

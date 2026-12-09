@@ -25,6 +25,8 @@ const {
   recordCreatedTerminal,
   loadCreatedTerminals,
   forgetOwnedTerminal,
+  sanitizeHcTerminalName,
+  formatHcDisplayName,
 } = await import('../src/runtimes/hc/hc.ts');
 
 let failures = 0;
@@ -90,6 +92,23 @@ check(true, 'no-parent launch adds labels + --no-parent and drops --no-notify (T
 assert.ok(!detached.includes('--no-notify'), 'no parent means no notification flag');
 assert.ok(!detached.some(a => a.startsWith('herdr.tab=')), 'no herdr.tab: Herdr picks a new tab');
 assert.ok(detached.includes('--outlive-parent'), 'detached sheep still outlive the caller');
+
+// Sub-agent naming: terminal --name carries the label so hidden sheep show
+// under the parent instead of falling back to `PI`.
+assert.equal(sanitizeHcTerminalName('worker', 'hidden demo'), 'worker-hidden-demo');
+assert.equal(sanitizeHcTerminalName('worker', ''), 'worker');
+assert.equal(sanitizeHcTerminalName('worker', 'Visible Demo Tab'), 'worker-visible-demo-tab');
+assert.equal(formatHcDisplayName('worker', 'hidden demo'), 'worker: hidden demo');
+const named = buildHcLaunchArgs({
+  cwd: '/work',
+  agent: 'worker',
+  scriptFile: '/tmp/launch.sh',
+  terminalName: 'worker-hidden-demo',
+});
+assert.ok(named.includes('--name') && named.includes('worker-hidden-demo'), 'terminal name is passed as --name');
+// 32-char cap (hc constraint).
+assert.ok(sanitizeHcTerminalName('worker', 'a'.repeat(100)).length <= 32, 'terminal name is capped at 32 chars');
+check(true, 'hidden sub-agent name sanitizes agent+label for --name');
 
 // T015: missing space fails before any terminal is created; no fallback.
 assert.throws(

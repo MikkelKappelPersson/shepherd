@@ -216,6 +216,125 @@ export function readCallerHerdrSpace(): string {
   return space;
 }
 
+/** Display identity for a sheep (`agent` or `agent: label`), mirroring the Herdr pane backend. */
+export function formatHcDisplayName(agent: string, label?: string): string {
+  const trimmed = label?.trim() ?? '';
+  return trimmed ? `${agent}: ${trimmed}` : agent;
+}
+
+/**
+ * Sanitized `hc run --name` for a sheep (`worker-hidden-demo`). The Herdr app
+ * shows hidden sub-agents by terminal name, falling back to `PI` when unset,
+ * so this is what makes the label visible under the parent. Lowercase
+ * `a-z0-9-_`, max 32 chars (the `hc` constraint); empty sanitization falls
+ * back to `agent`.
+ */
+export function sanitizeHcTerminalName(agent: string, label?: string): string {
+  const raw = label?.trim() ? `${agent}-${label.trim()}` : agent;
+  let s = raw
+    .toLowerCase()
+    .replace(/[\s.:]+/g, '-')
+    .replace(/[^a-z0-9-_]/g, '')
+    .replace(/-+/g, '-')
+    .replace(/^[-_]+|[-_]+$/g, '');
+  if (!s) s = 'agent';
+  return s.slice(0, 32);
+}
+
+/**
+ * Resolve a unique live-terminal name: `base`, then `base-2`, `base-3`, …
+ * (truncated to 32 chars). Probes via `hc get <name>` since `hc ls` omits
+ * names. Returns undefined after 10 collisions so the caller can launch
+ * without `--name` instead of failing.
+ */
+export function resolveUniqueHcTerminalName(base: string): string | undefined {
+  const clean = base.slice(0, 32) || 'agent';
+  for (let attempt = 1; attempt <= 10; attempt++) {
+    const suffix = attempt === 1 ? '' : `-${attempt}`;
+    const candidate = (clean.slice(0, 32 - suffix.length) + suffix).replace(
+      /^[-_]+|[-_]+$/g,
+      ''
+    );
+    if (!candidate) continue;
+    try {
+      hcExecSync(['get', candidate, '--json']);
+      continue; // taken: try the next suffix
+    } catch (error) {
+      if (error instanceof HcError && error.kind === 'not_found') return candidate;
+      // Ambiguous probe failure: don't claim the name; try next suffix.
+      continue;
+    }
+  }
+  return undefined;
+}
+
+/** Find the Herdr app tab containing a terminal, via `herdr-app ls`. Returns undefined when the app is unreachable or the terminal is not (yet) adopted. */
+async function findTabForTerminal(terminalId: string): Promise<string | undefined> {
+  try {
+    const { stdout } = await execFileAsync('herdr-app', ['ls'], {
+      encoding: 'utf8',
+      timeout: 5000,
+    });
+    const data = JSON.parse(stdout) as {
+      spaces?: Array<{
+        tabs?: Array<{ id?: unknown; terminals?: Array<{ terminal?: unknown }> }>;
+      }>;
+    };
+    const spaces = data?.spaces;
+    if (!Array.isArray(spaces)) return undefined;
+    for (const space of spaces) {
+      const tabs = (space as { tabs?: unknown })?.tabs;
+      if (!Array.isArray(tabs)) continue;
+      for (const tab of tabs) {
+        const rec = tab as { id?: unknown; terminals?: unknown };
+        if (!Array.isArray(rec.terminals)) continue;
+        for (const t of rec.terminals) {
+          if ((t as { terminal?: unknown })?.terminal === terminalId) {
+            if (typeof rec.id === 'string' && rec.id) return rec.id;
+          }
+        }
+      }
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Rename the Herdr app tab hosting a no-parent terminal to its display name
+ * (`agent` or `agent: label`). Best effort and never throws: a missing app,
+ * an unadopted terminal, or a failed rename leaves the numbered tab in place
+ * instead of failing the spawn. Polls briefly because app adoption is async.
+ */
+export async function renameNoParentTab(
+  terminalId: string,
+  displayName: string,
+  options: { timeoutMs?: number; intervalMs?: number } = {}
+): Promise<boolean> {
+  if (!terminalId || !displayName) return false;
+  const timeoutMs = options.timeoutMs ?? 10_000;
+  const intervalMs = options.intervalMs ?? 500;
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const tabId = await findTabForTerminal(terminalId);
+    if (tabId) {
+      try {
+        await execFileAsync('herdr-app', ['do', 'tab.rename', '--id', tabId, '--name', displayName], {
+          encoding: 'utf8',
+          timeout: 5000,
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    if (Date.now() >= deadline) break;
+    await new Promise(r => setTimeout(r, intervalMs));
+  }
+  return false;
+}
+
 /**
  * Build the exact `hc run` argv for a sheep launch. Exported so the launch
  * contract can be tested without booting an agent. The default (subagent)
@@ -227,18 +346,18 @@ export function buildHcLaunchArgs(opts: {
   scriptFile: string;
   noParent?: boolean;
   space?: string;
+  terminalName?: string;
 }): string[] {
-  const args = [
-    'run',
-    '--bg',
-    '--json',
+  const args = ['run', '--bg', '--json'];
+  if (opts.terminalName) args.push('--name', opts.terminalName);
+  args.push(
     '--cwd',
     opts.cwd,
     '--label',
     'shepherd.owned=true',
     '--label',
     `shepherd.agent=${opts.agent}`,
-  ];
+  );
   if (opts.noParent) {
     if (!opts.space) {
       throw new Error('buildHcLaunchArgs: no-parent launches require a Herdr app space.');
@@ -486,9 +605,10 @@ export function launchPiInHcTerminal(
     noParent?: boolean;
   }
 ): { terminalId: string; dir: string; sessionFile: string; scriptFile: string } {
-  const { cwd, label: _label, noParent, ...launchOpts } = opts;
-  void _label;
-  const files = writePiLaunchFiles(launchOpts);
+  const { cwd, label, noParent, ...launchOpts } = opts;
+  // The instance label shapes the child display name (`agent: label`); keep
+  // it in the launch files like the pane backend does.
+  const files = writePiLaunchFiles({ ...launchOpts, ...(label !== undefined ? { label } : {}) });
   // Point the shared launch script at the absolute pi binary (see
   // resolvePiBinary): the file itself is owned by the pane-based backend
   // and stays untouched.
@@ -500,6 +620,14 @@ export function launchPiInHcTerminal(
     /* best effort; a bare `pi` may still resolve */
   }
   const sanitizedAgent = name.replace(/[^a-z0-9-_]/gi, '-').slice(0, 20) || 'agent';
+  // Visible sub-agent name in the Herdr app (falls back to `PI` when unset).
+  // Best effort: a collision-heavy host launches without `--name` instead of failing.
+  let terminalName: string | undefined;
+  try {
+    terminalName = resolveUniqueHcTerminalName(sanitizeHcTerminalName(name, label));
+  } catch {
+    terminalName = undefined;
+  }
   let terminalId: string;
   try {
     // Resolve the caller's space before launching: a no-parent request must
@@ -512,6 +640,7 @@ export function launchPiInHcTerminal(
         scriptFile: files.scriptFile,
         noParent,
         space,
+        ...(terminalName ? { terminalName } : {}),
       })
     );
     terminalId = terminalAddressOf(out, 'run');
