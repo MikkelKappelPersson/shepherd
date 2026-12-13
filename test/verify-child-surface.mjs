@@ -288,10 +288,27 @@ try {
     console.log('PASS child polling queues incoming messages with requested delivery mode');
   });
 
+  // Loaded into a session with no child markers (a manual
+  // `pi -e shepherd-done.ts` in a parent session) the child tools must stay
+  // unregistered: index.ts registers the parent shepherd_message there, and
+  // pi treats a duplicate tool name as a fatal extension load error.
+  for (const name of envNames) delete process.env[name];
+  const { default: registerChildExtension } = await import('../src/extension/shepherd-done.ts');
+  const unregistered = [];
+  registerChildExtension({
+    registerTool(tool) {
+      unregistered.push(tool);
+    },
+    on() {},
+    sendUserMessage() {},
+  });
+  assert.equal(unregistered.length, 0, 'no child tools without a child context');
+  console.log('PASS child tools stay unregistered outside a child context');
+
   // The child surface remains loadable for legacy launches that have not yet
   // been wired to a parent broker. Tool calls fail clearly instead of trying
   // to invent a session or writing outside an owned mailbox.
-  for (const name of envNames) delete process.env[name];
+  process.env.PI_SHEPHERD_SESSION = '/tmp/pi-shepherd-legacy-child-session.jsonl';
   const registered = [];
   const pi = {
     registerTool(tool) {
@@ -302,7 +319,6 @@ try {
       throw new Error('must not deliver without broker');
     },
   };
-  const { default: registerChildExtension } = await import('../src/extension/shepherd-done.ts');
   registerChildExtension(pi);
   const result = await registered[0].execute('missing-broker', {
     target: 'shepherd',

@@ -33,10 +33,18 @@ const probe = `
   console.log(JSON.stringify(calls));
 `;
 
-function run(worker) {
+const CHILD_MARKERS = [
+  'PI_SHEPHERD_SESSION',
+  'PI_SHEPHERD_AGENT_ID',
+  'PI_SHEPHERD_BROKER_ID',
+  'PI_SHEPHERD_TASK_ID',
+];
+
+function run(mode) {
   const env = { ...process.env };
-  if (worker) env.PI_SHEPHERD_SESSION = '/tmp/pi-shepherd-worker-session.jsonl';
-  else delete env.PI_SHEPHERD_SESSION;
+  for (const name of CHILD_MARKERS) delete env[name];
+  if (mode === 'session-worker') env.PI_SHEPHERD_SESSION = '/tmp/pi-shepherd-worker-session.jsonl';
+  else if (mode === 'broker-worker') env.PI_SHEPHERD_AGENT_ID = 'shepherd-agent-worker';
   const result = spawnSync(
     process.execPath,
     [
@@ -48,13 +56,14 @@ function run(worker) {
     ],
     { cwd: root, env, encoding: 'utf8' }
   );
-  assert.equal(result.status, 0, `${worker ? 'worker' : 'parent'} probe failed: ${result.stderr}`);
+  assert.equal(result.status, 0, `${mode} probe failed: ${result.stderr}`);
   const line = result.stdout.trim().split('\n').at(-1);
   return JSON.parse(line);
 }
 
-const parent = run(false);
-const worker = run(true);
+const parent = run('parent');
+const worker = run('session-worker');
+const brokerWorker = run('broker-worker');
 
 assert.equal(parent.tools.length, 9, 'parent registers the umbrella and eight lifecycle tools');
 assert.ok(parent.tools.includes('shepherd'), 'parent registers the umbrella shepherd tool');
@@ -97,6 +106,11 @@ assert.ok(
 );
 assert.equal(worker.tools.length, 0, 'worker does not register parent Shepherd tools');
 assert.equal(worker.commands.length, 0, 'worker does not register parent Shepherd commands');
+assert.equal(
+  brokerWorker.tools.length,
+  0,
+  'broker-only worker (no session marker) does not register parent Shepherd tools'
+);
 assert.deepEqual(
   parentMessageDeliveryOptions({ kind: 'message' }),
   { deliverAs: 'steer', triggerTurn: true },

@@ -38,6 +38,7 @@ import {
 } from './src/runtimes/hc/runtime.ts';
 import { resolveOrCreateParentArtifactSession } from './src/core/artifact-sessions.ts';
 import { migrationNoticeOnce } from './src/core/migration.ts';
+import { isShepherdChildContext } from './src/core/child-context.ts';
 import {
   isHerdrAvailable,
   paneOwnedByCurrentSession,
@@ -462,8 +463,11 @@ export default function (pi: ExtensionAPI) {
   // Launched workers load the user extension set too, but their only Shepherd
   // surface is the in-tab completion extension from shepherd-done.ts. Keep the
   // parent orchestrator's tools, command, settings UI, and widget out of worker
-  // sessions; PI_SHEPHERD_SESSION is set by herdr.ts only for launched agents.
-  if (process.env.PI_SHEPHERD_SESSION) return;
+  // sessions. Child markers are set by the launch script only for launched
+  // agents; shepherd-done.ts uses the same predicate to stay silent in parent
+  // sessions, so the two shepherd_message registrations never collide (pi
+  // treats a duplicate tool name as a fatal extension load error).
+  if (isShepherdChildContext()) return;
 
   // Tools for natural-language use.
   registerShepherdTools(pi);

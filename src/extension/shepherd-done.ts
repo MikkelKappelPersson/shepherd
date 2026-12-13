@@ -5,7 +5,11 @@
  *   1. Preserve the existing completion sidecar behavior for legacy prompt
  *      runs. The sidecar remains a process/turn observation until the parent
  *      task lifecycle is migrated to explicit shepherd_done handling.
- *   2. Provide child-side shepherd_message and shepherd_done tools.
+ *   2. Provide child-side shepherd_message and shepherd_done tools — only in
+ *      a launched child session (see isShepherdChildContext). Loaded into a
+ *      parent session (e.g. a manual `pi -e shepherd-done.ts`) the tools stay
+ *      unregistered so the parent surface in index.ts owns the
+ *      shepherd_message name; pi treats a duplicate registration as fatal.
  *   3. Poll the parent-owned mailbox and queue incoming messages into this Pi
  *      session using followUp or steer delivery.
  *   4. Nudge a tracked task that was left open when a turn ended without
@@ -30,6 +34,7 @@ import {
   type ShepherdMessageEnvelope,
 } from '../runtimes/herdr/messaging.ts';
 import { omitPiDocumentation, replacePiIdentity } from './system-prompt.ts';
+import { isShepherdChildContext } from '../core/child-context.ts';
 
 /**
  * Default number of completion nudges sent per task before the stall is
@@ -234,6 +239,10 @@ function deliveryOptions(message: ShepherdMessageEnvelope): {
 }
 
 export default function (pi: ExtensionAPI) {
+  // The child tools register only in a launched child session. index.ts
+  // suppresses the parent tools under the same predicate, so exactly one
+  // shepherd_message surface exists per session in any load order.
+  const childContext = isShepherdChildContext();
   const autoExit = process.env.PI_SHEPHERD_AUTO_EXIT === '1';
   const stayOpen = process.env.PI_SHEPHERD_STAY_OPEN === '1';
   const agentSystemPromptFile = process.env.PI_SHEPHERD_AGENT_SYSTEM_PROMPT_FILE;
@@ -413,7 +422,7 @@ export default function (pi: ExtensionAPI) {
     });
   }
 
-  pi.registerTool({
+  if (childContext) pi.registerTool({
     name: 'shepherd_message',
     label: 'Shepherd message',
     description:
@@ -602,7 +611,7 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
-  pi.registerTool({
+  if (childContext) pi.registerTool({
     name: 'shepherd_done',
     label: 'Shepherd task done',
     description:
